@@ -119,13 +119,48 @@ class MoomooPaperTradeLifecycle:
                 local = self.positions.get(symbol)
                 if local is None:
                     saved_state = self._state.get(symbol)
-                    state_status = "saved state exists" if saved_state is not None else "saved state missing"
-                    print(
-                        f"FORCE-FLAT {symbol}: broker position has no local state "
-                        f"({state_status}); refusing blind close. "
-                        "Inspect simulated broker positions and persisted trade state before retrying."
-                    )
-                    continue
+                    if (
+                        saved_state is not None
+                        and str(saved_state.status).upper() in {"OPEN", "PARTIAL"}
+                        and str(saved_state.side).upper() in {"BUY", "SELL"}
+                    ):
+                        broker_quantity = abs(float(row.get("quantity", 0) or 0))
+                        broker_average_price = float(row.get("average_price", 0) or 0)
+                        if broker_quantity <= 0 or broker_average_price <= 0:
+                            print(
+                                f"FORCE-FLAT {symbol}: persisted state exists but broker "
+                                "quantity/average price is invalid; refusing close."
+                            )
+                            continue
+                        signed_quantity = (
+                            broker_quantity
+                            if str(saved_state.side).upper() == "BUY"
+                            else -broker_quantity
+                        )
+                        local = self.positions.restore(
+                            symbol,
+                            signed_quantity,
+                            broker_average_price,
+                            stop_price=saved_state.stop_price,
+                            target_price=saved_state.target_price,
+                        )
+                        print(
+                            f"FORCE-FLAT {symbol}: restored active persisted state "
+                            f"from Neon using broker quantity={broker_quantity:g} "
+                            f"average=${broker_average_price:,.4f}."
+                        )
+                    else:
+                        state_status = (
+                            f"saved state status={saved_state.status}"
+                            if saved_state is not None
+                            else "saved state missing"
+                        )
+                        print(
+                            f"FORCE-FLAT {symbol}: broker position has no local state "
+                            f"({state_status}); refusing blind close. "
+                            "Manual broker-side reconciliation is required."
+                        )
+                        continue
                 try:
                     quote_ret, quote_data = self._quote.get_market_snapshot([symbol])
                     if quote_ret != 0 or quote_data is None or quote_data.empty:
