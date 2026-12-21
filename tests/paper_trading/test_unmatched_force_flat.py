@@ -50,6 +50,11 @@ def test_force_flat_restores_active_persisted_state_before_close():
     )
     lifecycle.telegram = None
     lifecycle._notify_text = Mock()
+    lifecycle._quote = Mock()
+    lifecycle._quote.get_market_snapshot.return_value = (
+        0,
+        SimpleNamespace(empty=False, iloc=[{"last_price": 250.0}]),
+    )
 
     def assert_restored_before_close(**kwargs):
         position = lifecycle.positions.get("US.TSLA")
