@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+from math import isfinite
 from typing import Any
 from time import sleep
 
@@ -128,10 +129,22 @@ class MoomooPaperExecution:
         rows: list[dict[str, Any]] = []
         for _, row in data.iterrows():
             code = str(row.get("code", "")).strip().upper()
-            qty = float(row.get("qty", row.get("position", 0)) or 0)
-            if not code or qty == 0:
+            raw_qty = row.get("qty", row.get("position", 0))
+            try:
+                qty = float(raw_qty) if raw_qty is not None else 0.0
+            except (TypeError, ValueError):
+                qty = 0.0
+            # Moomoo may retain closed-position rows in its position table.
+            # NaN/inf quantities are not evidence of an open position.
+            if not code or not isfinite(qty) or abs(qty) <= 1e-9:
                 continue
-            cost = float(row.get("cost_price", row.get("average_cost", 0)) or 0)
+            raw_cost = row.get("cost_price", row.get("average_cost", 0))
+            try:
+                cost = float(raw_cost) if raw_cost is not None else 0.0
+            except (TypeError, ValueError):
+                cost = 0.0
+            if not isfinite(cost):
+                cost = 0.0
             rows.append({"symbol": code, "quantity": qty, "average_price": cost, "raw": row.to_dict()})
         return rows
 
