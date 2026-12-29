@@ -149,6 +149,53 @@ class MoomooPaperTradeLifecycle:
                             f"from Neon using broker quantity={broker_quantity:g} "
                             f"average=${broker_average_price:,.4f}."
                         )
+                    elif saved_state is not None and str(saved_state.status).upper() == "CLOSED":
+                        # The broker is the source of truth at the force-flat boundary.
+                        # A CLOSED current-state row can be stale (for example, after a
+                        # prior session close was recorded while the broker retained a
+                        # residual position). Keep this exit separate from the old trade.
+                        broker_quantity = float(row.get("quantity", 0) or 0)
+                        broker_average_price = float(row.get("average_price", 0) or 0)
+                        if abs(broker_quantity) <= 0 or broker_average_price <= 0:
+                            print(
+                                f"FORCE-FLAT {symbol}: CLOSED saved state and invalid "
+                                "broker quantity/average price; refusing close."
+                            )
+                            continue
+                        side = "BUY" if broker_quantity > 0 else "SELL"
+                        quantity = abs(broker_quantity)
+                        reconciled_at = datetime.now(timezone.utc)
+                        reconciliation_id = (
+                            f"reconciled-{symbol}-{int(reconciled_at.timestamp() * 1000)}"
+                        )
+                        trade_id = f"moomoo-{reconciliation_id}"
+                        self._state.upsert(
+                            symbol=symbol, side=side, quantity=quantity,
+                            entry_price=broker_average_price, stop_price=None,
+                            target_price=None, broker_order_id=reconciliation_id,
+                            status="OPEN",
+                        )
+                        self._state.record_open(
+                            trade_id=trade_id, symbol=symbol, side=side,
+                            quantity=quantity, entry_price=broker_average_price,
+                            stop_price=None, target_price=None,
+                            broker_entry_order_id=reconciliation_id,
+                            opened_at=reconciled_at,
+                        )
+                        local = self.positions.restore(
+                            symbol, broker_quantity, broker_average_price,
+                            stop_price=None, target_price=None,
+                        )
+                        self._notify_text(
+                            f"⚠️ FORCE-FLAT RECONCILIATION\\n{symbol}: broker position "
+                            f"{side} {quantity:g} restored from Moomoo; a separate "
+                            "reconciliation journal entry was created before closing."
+                        )
+                        print(
+                            f"FORCE-FLAT {symbol}: restored broker position from stale "
+                            f"CLOSED state ({side} {quantity:g} @ ${broker_average_price:,.4f}); "
+                            "isolated journal entry created."
+                        )
                     else:
                         state_status = (
                             f"saved state status={saved_state.status}"
@@ -156,7 +203,7 @@ class MoomooPaperTradeLifecycle:
                             else "saved state missing"
                         )
                         print(
-                            f"FORCE-FLAT {symbol}: broker position has no local state "
+                            f"FORCE-FLAT {symbol}: broker position has no active local state "
                             f"({state_status}); refusing blind close. "
                             "Manual broker-side reconciliation is required."
                         )
